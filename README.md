@@ -1,11 +1,13 @@
 ![LLM5 - AI in your pocket](assets/logo.png)
 
 # LLM5 - AI Chat on Cardputer & ADV
-Standalone AI chat firmware for **M5Stack Cardputer Adv** (ESP32-S3, no PSRAM needed) — English UI, streamed replies from FreeAI, chat history on microSD.
+Standalone AI chat firmware for **M5Stack Cardputer Adv** (ESP32-S3, no PSRAM needed) — English UI, streamed replies from the FreeAI API, chat history on microSD.
 Created by **Dead Red Pixel Studio** ( [thedeadlypixel](https://github.com/thedeadlypixel) ) — [deadredpixelstudio.com](https://deadredpixelstudio.com)
 
+> **Not a FreeAI product.** LLM5 is an independent, open-source project. It is not made by, affiliated with, sponsored or endorsed by FreeAI. LLM5 is a client that calls the public FreeAI API ( [freeai.com](https://freeai.com) ) with your own FreeAI API key, so FreeAI's own terms and privacy policy apply to that service.
+
 ## Features
-* **Streaming chat** — OpenAI-compatible `/api/v1/chat/completions` with `stream: true`; replies appear as they arrive and save to SD at the same time
+* **FreeAI streaming chat** — calls FreeAI's OpenAI-compatible `/api/v1/chat/completions` with `stream: true`; replies appear as they arrive and save to SD at the same time
 * **3 models** — `auto/chat:free` (fast), `auto/coding:free` (coding), `auto/reasoning:free` (reasoning)
 * **Chat history** — stored on microSD under `/llm5/chats/`; recent chats, resume, scroll back through older messages, delete
 * **Easy setup** — captive portal web page from your phone (`LLM5-setup` Wi-Fi) or on-device keyboard setup
@@ -116,6 +118,24 @@ A scripted run can take screenshots too:
 * TLS uses the embedded ISRG Root X1 certificate; time is set by SNTP (`<+03>-3`).
 * The device keyboard cannot enter Turkish characters; the on-screen text supports them.
 * Fonts are generated from DejaVu Sans and Chakra Petch by `tools/gen_fonts.py`; the logo bitmap by `tools/gen_logo.py`.
+
+## API key: where it is stored and how safe it is
+LLM5 never ships with an API key. Each user enters their own FreeAI token.
+
+**Where the key lives**
+* `/llm5/config.json` on the microSD card, as plain text (`api_key` field). Nothing else on the card, and no chat file, contains the key.
+* In RAM while the device runs.
+* Not in the firmware, not in this repository, and never printed to the USB serial console.
+* On screen it is masked: Settings shows only the last 4 characters (e.g. `••••ab12`).
+
+**Where the key is sent**
+* Only to `https://www.freeai.com` (API key check and chat requests), over HTTPS with certificate verification against the embedded ISRG Root X1 certificate. No other server receives it.
+* If you set the device up from your phone, the key is sent over the local `LLM5-setup` Wi-Fi access point (open network, plain HTTP to `192.168.4.1`) and then saved. Do the first setup in a place you trust.
+
+**What this means**
+* Anyone who holds the SD card can read the key. There is no encryption; a device without secure boot has no safe place to keep a secret.
+* Use a dedicated FreeAI token for LLM5 and revoke it in FreeAI settings (Settings → API) if the card is lost, or when you stop using the device.
+* Chat text and the key travel together to FreeAI, and FreeAI's docs note that some model providers may train on prompts. Do not send secrets you cannot share.
 
 ## License
 MIT
