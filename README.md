@@ -1,6 +1,6 @@
 # LLM5 - AI Chat on Cardputer & ADV
 Standalone AI chat firmware for **M5Stack Cardputer Adv** (ESP32-S3, no PSRAM needed) — English UI, streamed replies from FreeAI, chat history on microSD.
-Created by **Tunç Yalçın** ( [thedeadlypixel](https://github.com/thedeadlypixel) )
+Created by **Dead Red Pixel Studio** ( [thedeadlypixel](https://github.com/thedeadlypixel) ) — [deadredpixelstudio.com](https://deadredpixelstudio.com)
 
 ## Features
 * **Streaming chat** — OpenAI-compatible `/api/v1/chat/completions` with `stream: true`; replies appear as they arrive and save to SD at the same time
