@@ -1,0 +1,119 @@
+# LLM5 - AI Chat on Cardputer & ADV
+Standalone AI chat firmware for **M5Stack Cardputer Adv** (ESP32-S3, no PSRAM needed) — English UI, streamed replies from FreeAI, chat history on microSD.
+Created by **Tunç Yalçın** ( [thedeadlypixel](https://github.com/thedeadlypixel) )
+
+## Features
+* **Streaming chat** — OpenAI-compatible `/api/v1/chat/completions` with `stream: true`; replies appear as they arrive and save to SD at the same time
+* **3 models** — `auto/chat:free` (fast), `auto/coding:free` (coding), `auto/reasoning:free` (reasoning)
+* **Chat history** — stored on microSD under `/llm5/chats/`; recent chats, resume, scroll back through older messages, delete
+* **Easy setup** — captive portal web page from your phone (`LLM5-setup` Wi-Fi) or on-device keyboard setup
+* **English UI** — dark interface with a black background, status bar (Wi-Fi, battery), key hints on every screen
+* **Credits screen** — Settings -> Credits
+
+## Screens
+1. **Splash** — logo and a 2-second loading bar; the SD card is checked after the splash
+2. **SD card error** — shown if the card is missing (`enter` retries, never formats)
+3. **Setup** (3 steps) — Wi-Fi network (scan list or manual SSID), FreeAI API key check, model select
+4. **Home** — status bar, `> new chat` button with current model, recent chats list
+5. **Chat** — user bubbles right (orange), assistant bubbles left, streaming cursor, `thinking` dots, timestamps, scroll bar, single-line input with send button
+6. **Settings** — Model, Wi-Fi, API key, Reset setup, Credits; Wi-Fi status (IP) at the bottom
+7. **Credits** — Dead Red Pixel Studio, `deadredpixelstudio.com`, `github.com/thedeadlypixel/LLM5`
+
+## Controls
+| Key | Function |
+| **letters / digits** | Type text, enter SSID/password/key |
+| **fn + `** | Back / Esc (leave chat, cancel streaming, go back a step) |
+| **fn + ; / .** | Up / Down (list select, chat scroll) |
+| **fn + , / /** | Left / Right |
+| **enter** | Open / send / confirm |
+| **backspace** | Delete a character while typing (hold to repeat); acts as back in menus and empty fields; on Home deletes the selected chat |
+| **tab** | Open settings from Home |
+
+The device keyboard types ASCII only. All Unicode text from the model (Turkish characters included) is rendered correctly.
+
+## Building
+Built with [PlatformIO](https://platformio.org/) and Arduino framework for ESP32-S3.
+```shell
+pio run -e cardputer-adv        # Compile
+pio device monitor -b 115200    # Serial console
+```
+
+### Dependencies
+* [M5Cardputer](https://github.com/m5stack/M5Cardputer)
+* [M5Unified](https://github.com/m5stack/M5Unified)
+* [M5GFX](https://github.com/m5stack/M5GFX)
+* [ArduinoJson](https://github.com/bblanchon/ArduinoJson)
+
+These are resolved automatically by PlatformIO via `platformio.ini`.
+
+## Flashing (Launcher slot)
+The firmware is written to the Launcher's `llm500` slot at `0x660000`, so the factory Launcher is kept.
+Do **not** use `pio run -t upload`; it overwrites the Launcher.
+
+```shell
+# Copy the built firmware
+cp .pio/build/cardputer-adv/firmware.bin LLM5.bin
+
+# Write to slot 0x660000
+python ~/.platformio/packages/tool-esptoolpy/esptool.py \
+  --chip esp32s3 -p /dev/cu.usbmodem1301 -b 460800 \
+  write_flash 0x660000 LLM5.bin
+```
+
+`/dev/cu.usbmodem1301` depends on your machine (`ls /dev/cu.usbmodem*`). The slot holds up to 1,376,256 bytes.
+A prebuilt `LLM5.bin` is included at the repository root.
+
+If writing does not start: power OFF, hold `G0`, power ON, release `G0`, then run the command again.
+
+## SD card
+A FAT32 microSD card is **required**.
+```
+/llm5/
+  config.json                 Wi-Fi, API key, model
+  chats/
+    <id>.llm5                 one file = one chat
+```
+
+`config.json`:
+```json
+{
+  "wifi_ssid": "HomeWifi",
+  "wifi_pass": "...",
+  "api_key": "fai_...",
+  "model": "auto/chat:free"
+}
+```
+`.llm5` files have a fixed-width header line (`LLM5`, id, created, updated, model, title; tab-separated) followed by one message per line (`u` or `a`, unix time, JSON-escaped text).
+
+## First-time setup
+On first boot (no valid config) the setup screen opens and the device starts an open Wi-Fi access point named `LLM5-setup`.
+1. Join `LLM5-setup` from your phone.
+2. Open `http://192.168.4.1` (captive portal opens it automatically).
+3. Enter Wi-Fi network, password, FreeAI API key and model; press **save and connect**.
+4. Settings are written to `/llm5/config.json`, the access point closes and the device connects.
+
+Or use the keyboard: press `enter` on the setup screen and follow the 3 steps (Wi-Fi -> API key -> model).
+
+## Desktop simulator
+The UI can be built and previewed on macOS without hardware. `sim/` compiles the real `src/app.cpp`, `src/ui/display.cpp` and fonts against fake hardware (Wi-Fi, SD, keyboard, AI stream).
+```shell
+./sim/build.sh
+./sim/llm5-sim --configured --demo
+```
+Keys: arrows, `enter`, `esc`, `backspace`, `tab`, `F12` saves a screenshot to `/tmp/llm5-shot.png`.
+A scripted run can take screenshots too:
+```shell
+./sim/llm5-sim --configured --demo \
+  --script "wait:6000,shot:/tmp/home.png,enter,text:hello,enter,wait:2500,shot:/tmp/chat.png"
+```
+
+## Notes and limits
+* Text only (no voice input/output).
+* RAM is limited (no PSRAM): the full chat stays on disk and is loaded on screen in windows (~30 KB on screen, ~180 KB sent as context to the API).
+* Wi-Fi 2.4 GHz only.
+* TLS uses the embedded ISRG Root X1 certificate; time is set by SNTP (`<+03>-3`).
+* The device keyboard cannot enter Turkish characters; the on-screen text supports them.
+* Fonts are generated from DejaVu Sans and Chakra Petch by `tools/gen_fonts.py`; the logo bitmap by `tools/gen_logo.py`.
+
+## License
+MIT
