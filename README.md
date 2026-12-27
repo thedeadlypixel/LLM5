@@ -69,6 +69,12 @@ A prebuilt `LLM5.bin` is included at the repository root.
 
 If writing does not start: power OFF, hold `G0`, power ON, release `G0`, then run the command again.
 
+### M5Burner
+For M5Burner / WebBurner (burner.m5stack.com) use the merged image `LLM5-m5burner.bin` at the repository root.
+It is a full flash image for address `0x0` (bootloader, partition table, boot_app0, application), so burning it replaces the whole flash, including the Launcher.
+The market cover image is `assets/m5burner-cover.png` (1280×720, 16:9).
+To keep the Launcher, flash `LLM5.bin` to `0x660000` instead, or install `LLM5.bin` from M5Launcher.
+
 ## SD card
 A FAT32 microSD card is **required**.
 ```
