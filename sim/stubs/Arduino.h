@@ -112,6 +112,18 @@ inline String operator+(const char* a, const String& b) {
     return r;
 }
 
+class SerialStub {
+public:
+    void begin(unsigned long) {}
+    void print(const char*) {}
+    void print(const String&) {}
+    void println(const char* = "") {}
+    void println(const String&) {}
+    template <typename... A>
+    void printf(const char*, A...) {}
+};
+inline SerialStub Serial;
+
 unsigned long millis();
 void delay(unsigned long ms);
 void yield();

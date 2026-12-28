@@ -66,16 +66,19 @@ private:
     bool apOn_ = false;
     bool webSaved_ = false;
     uint32_t webSavedAt_ = 0;
-    int8_t webCheck_ = 0;  // 0 idle, 1 ok, 2 fail
+    int8_t webCheck_ = 0;  // 0 idle, 1 ok, 2 fail, 3 pending
     String webCheckErr_;
+    String webSsid_, webPass_, webKey_, webModel_;
+    uint8_t webPhase_ = 0;  // 0 idle, 1 joining Wi-Fi, 2 checking API key
+    uint32_t webStartMs_ = 0;
 
     // Wi-Fi scan list
     std::vector<String> netSsid_;
     std::vector<int32_t> netRssi_;
     bool scanning_ = false;
+    bool scanPending_ = false;
     int wifiSel_ = 0;
     int wifiScroll_ = 0;
-    uint32_t scanStartMs_ = 0;
 
     // Text entry
     String field_;
@@ -124,10 +127,10 @@ private:
     void startConnect(Origin o);
     void finishConnect();
     void finishWebSetup();
+    void updateWebCheck(uint32_t now);
     void updateConnect(uint32_t now);
     void openWifiList(Flow flow);
     void startScan();
-    void checkScan(uint32_t now);
     void reloadChats();
     void openNewChat();
     void openChat(const ChatMeta& meta);

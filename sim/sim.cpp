@@ -122,8 +122,12 @@ void WiFiClass::scanDelete() {
     g_scanning = false;
 }
 
-int WiFiClass::scanNetworks(bool, bool) {
+int WiFiClass::scanNetworks(bool async, bool) {
     g_scanStart = millis();
+    if (!async) {
+        g_scanning = false;
+        return (int)(sizeof(SCAN_SSIDS) / sizeof(SCAN_SSIDS[0]));
+    }
     g_scanning = true;
     return 0;
 }

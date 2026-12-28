@@ -30,8 +30,26 @@ button:active{transform:translateY(1px)}
 a{color:#f08a2c}
 button:disabled{opacity:.6}
 .err{background:#2a1414;border:1px solid #e05c50;color:#ffb4ab;border-radius:9px;padding:10px 12px;font-size:13.5px;margin-top:14px}
-#doneView .card h2{color:#7fd1a8;font-size:18px;margin:0 0 8px}
-#doneView .card p{margin:0}
+#doneView .card{background:linear-gradient(180deg,#14231f 0,#151923 130px);border-color:#274b3f;padding:20px 18px}
+.done-top{display:flex;align-items:center;gap:12px;margin-bottom:6px}
+.done-badge{flex:none;width:38px;height:38px;border-radius:50%;background:#12241f;border:1px solid #7fd1a8;color:#7fd1a8;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700}
+#doneView .card h2{color:#7fd1a8;font-size:18px;margin:0}
+.done-sub{color:#8a94ab;font-size:12.5px;margin:0 0 16px}
+.steps{list-style:none;margin:0 0 16px;padding:0;display:flex;flex-direction:column;gap:8px}
+.steps li{display:flex;gap:10px;align-items:flex-start;background:#0d0f14;border:1px solid #1e2430;border-radius:10px;padding:10px 12px}
+.steps .ic{flex:none;width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;margin-top:1px}
+.steps .ok .ic{background:#12241f;border:1px solid #7fd1a8;color:#7fd1a8}
+.steps .now{background:#151a24;border-color:#2b3346}
+.steps .now .ic{border:1px solid #3a2a18}
+.steps b{display:block;font-size:13px;color:#e8ecf5;font-weight:600}
+.steps i{display:block;font-style:normal;font-size:12px;color:#8a94ab;margin-top:2px}
+.steps em{font-style:normal;color:#e8ecf5}
+.spin{width:10px;height:10px;border-radius:50%;border:2px solid #3a2a18;border-top-color:#f08a2c;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.dots::after{content:'';animation:dots 1.4s steps(4,end) infinite}
+@keyframes dots{0%{content:''}25%{content:'.'}50%{content:'..'}75%{content:'...'}}
+.done-foot{font-size:12.5px;color:#8a94ab;border-top:1px solid #1e2430;padding-top:12px}
+.done-foot b{color:#e8ecf5;font-weight:600}
 .pw{position:relative}
 .pw input{padding-right:46px}
 .pw input::-ms-reveal,.pw input::-ms-clear{display:none}
@@ -74,7 +92,16 @@ button:disabled{opacity:.6}
 <div class="hint" style="font-style:italic"><span>*</span><span>This network is only available during setup!</span></div>
 </div>
 </div>
-<div id="doneView" style="display:none"><div class="card"><h2>Connection successful</h2><p class="note">Your Wi-Fi and API key were checked and saved. LLM5 is now joining the Wi-Fi network. You can close this page.</p></div></div>
+<div id="doneView" style="display:none"><div class="card">
+<div class="done-top"><div class="done-badge">&#10003;</div><h2>Handshake verified</h2></div>
+<p class="done-sub">The device checked and stored your network settings.</p>
+<ul class="steps">
+<li class="ok"><span class="ic">&#10003;</span><div><b>Wi-Fi credentials saved</b><i>Network: <em id="doneSsid">your network</em></i></div></li>
+<li class="ok"><span class="ic">&#10003;</span><div><b>FreeAI API key saved</b><i>Key validated and stored in device settings</i></div></li>
+<li class="now"><span class="ic"><span class="spin"></span></span><div><b>LLM5 is joining the Wi-Fi network<span class="dots"></span></b><i>The setup hotspot is closing now. The device is connecting to your router. This takes a few seconds.</i></div></li>
+</ul>
+<div class="done-foot"><b>You can close this page.</b> LLM5 keeps these settings and starts in chat mode after it connects.</div>
+</div></div>
 <p class="note" style="text-align:center;margin-top:16px">LLM5 · <a href="https://deadredpixelstudio.com" target="_blank" rel="noopener" style="text-decoration:none">Dead Red Pixel Studio</a></p>
 </div>
 <script>
@@ -112,20 +139,50 @@ async function scan(){
 }
 const KEY='llm5_form';
 let busy=false;
-function setBusy(b){busy=b;const btn=document.getElementById('submitBtn');btn.disabled=b;btn.textContent=b?'checking...':'Save & Connect';}
+let busyTimer=null;
+function setBusy(b){
+  busy=b;
+  const btn=document.getElementById('submitBtn');
+  btn.disabled=b;
+  if(busyTimer){clearInterval(busyTimer);busyTimer=null;}
+  if(b){
+    const label='Checking Wi-Fi and API key';
+    let dots=0;
+    const paint=()=>{btn.textContent=label+'.'.repeat(dots);dots=(dots+1)%4;};
+    paint();
+    busyTimer=setInterval(paint,400);
+  }else{
+    btn.textContent='Save & Connect';
+  }
+}
 function showErr(msg){const e=document.getElementById('err');e.textContent=msg||'';e.style.display=msg?'':'none';}
-function showDone(){document.getElementById('setupView').style.display='none';document.getElementById('doneView').style.display='';try{sessionStorage.removeItem(KEY);}catch(e){}window.scrollTo(0,0);}
+function showDone(){
+  try{const s=JSON.parse(sessionStorage.getItem(KEY)||'null');if(s&&s.ssid)document.getElementById('doneSsid').textContent=s.ssid;sessionStorage.removeItem(KEY);}catch(e){}
+  document.getElementById('setupView').style.display='none';
+  document.getElementById('doneView').style.display='';
+  window.scrollTo(0,0);
+}
 async function poll(){
-  let idles=0;
-  for(let i=0;i<40;i++){
-    await new Promise(r=>setTimeout(r,1500));
+  let misses=0;
+  for(let i=0;i<90;i++){
+    await new Promise(r=>setTimeout(r,400));
+    let d=null;
     try{
-      const r=await fetch('/status',{cache:'no-store'});
-      const d=await r.json();
-      if(d.state==='ok'){showDone();return;}
-      if(d.state==='fail'){setBusy(false);showErr(d.error||'Check failed.');return;}
-      if(++idles>=3)break;
+      const ac=new AbortController();
+      const t=setTimeout(()=>ac.abort(),2500);
+      const r=await fetch('/status',{cache:'no-store',signal:ac.signal});
+      clearTimeout(t);
+      d=await r.json();
     }catch(e){}
+    if(!d){
+      // The setup hotspot only closes when the checks passed. No answer for a
+      // few tries means the device left the hotspot and joined the network.
+      if(++misses>=5){showDone();return;}
+      continue;
+    }
+    misses=0;
+    if(d.state==='ok'){showDone();return;}
+    if(d.state==='fail'){setBusy(false);showErr(d.error||'Check failed.');return;}
   }
   setBusy(false);
   if(document.getElementById('setupView').style.display==='none')return;
@@ -148,8 +205,12 @@ document.getElementById('setupForm').addEventListener('submit',async function(ev
   setBusy(true);
   const body=new URLSearchParams({ssid:v,pass:pass,key:key,model:model}).toString();
   try{
-    const r=await fetch('/check',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body});
+    const ac=new AbortController();
+    const t=setTimeout(()=>ac.abort(),90000);
+    const r=await fetch('/check',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body,signal:ac.signal});
+    clearTimeout(t);
     const d=await r.json();
+    if(d.ok&&d.pending){poll();return;}
     if(d.ok){showDone();return;}
     setBusy(false);showErr(d.error||'Check failed.');
   }catch(e){poll();}
@@ -171,6 +232,7 @@ async function init(){
   try{const r=await fetch('/status',{cache:'no-store'});d=await r.json();}catch(e){}
   if(d&&d.state==='ok'){showDone();return;}
   if(d&&d.state==='fail'){showErr(d.error||'Check failed.');}
+  if(d&&d.state==='pending'){setBusy(true);poll();return;}
   scan();
   if(had){setBusy(true);poll();}
 }

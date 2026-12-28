@@ -50,7 +50,20 @@ pio device monitor -b 115200    # Serial console
 
 These are resolved automatically by PlatformIO via `platformio.ini`.
 
-## Flashing (Launcher slot)
+## Flashing
+
+Two prebuilt files sit at the repository root. Pick the one that matches your installer:
+
+| Installer | File | How |
+| **M5Launcher** (SD card or the Launcher's online list) | `LLM5.bin` | Copy `LLM5.bin` to the microSD card root and pick it in M5Launcher. The Launcher stays in place. |
+| **M5Burner / WebBurner** (stand-alone, market) | `LLM5-m5burner.bin` | Flash at `0x0`. This is a full image and replaces the whole flash, including the Launcher. |
+| **esptool** to the Launcher slot | `LLM5.bin` | Write at `0x660000` (command below). |
+
+### M5Launcher
+Copy `LLM5.bin` from the repository root to the microSD card, then open M5Launcher and start it from the SD card list.
+LLM5 can also be listed in the Launcher's online search once it is published in the M5Stack firmware market; the Launcher then installs the app into its own slot.
+
+### esptool (Launcher slot)
 The firmware is written to the Launcher's `llm500` slot at `0x660000`, so the factory Launcher is kept.
 Do **not** use `pio run -t upload`; it overwrites the Launcher.
 
@@ -65,7 +78,6 @@ python ~/.platformio/packages/tool-esptoolpy/esptool.py \
 ```
 
 `/dev/cu.usbmodem1301` depends on your machine (`ls /dev/cu.usbmodem*`). The slot holds up to 1,376,256 bytes.
-A prebuilt `LLM5.bin` is included at the repository root.
 
 If writing does not start: power OFF, hold `G0`, power ON, release `G0`, then run the command again.
 

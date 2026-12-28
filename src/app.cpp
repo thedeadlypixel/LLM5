@@ -19,13 +19,13 @@ namespace {
 constexpr uint32_t SPLASH_MS = 2000;
 constexpr uint32_t CONNECT_TIMEOUT_MS = 15000;
 constexpr uint32_t SNTP_WAIT_MS = 2500;
-constexpr uint32_t WEB_SAVE_DELAY_MS = 3000;
+constexpr uint32_t WEB_SAVE_DELAY_MS = 8000;
 constexpr uint32_t WIFI_OK_MS = 2000;
 constexpr uint32_t API_OK_MS = 2000;
 constexpr uint32_t API_CHECK_DELAY_MS = 150;
 constexpr uint32_t DELETE_DONE_MS = 1500;
-constexpr int CHAT_VIEW_TOP = 17;
-constexpr int CHAT_VIEW_H = 80;
+constexpr int CHAT_VIEW_TOP = 0;
+constexpr int CHAT_VIEW_H = 97;
 constexpr int CHAT_VIEW_BOTTOM = CHAT_VIEW_TOP + CHAT_VIEW_H;  // 97
 constexpr size_t CHAT_WINDOW_BYTES = 12000;
 constexpr size_t CHAT_WINDOW_MAX_MSGS = 24;
@@ -134,6 +134,7 @@ void App::update() {
     if (apOn_) {
         dns_.processNextRequest();
         server_.handleClient();
+        if (webCheck_ == 3) updateWebCheck(now);
         if (webSaved_ && (uint32_t)(now - webSavedAt_) >= WEB_SAVE_DELAY_MS) {
             finishWebSetup();
         }
@@ -154,7 +155,10 @@ void App::update() {
             }
             break;
         case State::WIFI_LIST:
-            if (scanning_) checkScan(now);
+            if (scanning_ && scanPending_) {
+                scanPending_ = false;
+                startScan();
+            }
             break;
         case State::CONNECTING:
             updateConnect(now);
@@ -278,6 +282,7 @@ void App::startAP() {
     dns_.start(53, "*", WiFi.softAPIP());
 
     server_.on("/", HTTP_GET, [this]() {
+        server_.sendHeader("Cache-Control", "no-store");
         if (webCheck_ == 1) {
             server_.send_P(200, PSTR("text/html; charset=utf-8"), WEB_SAVED_HTML);
         } else {
@@ -286,11 +291,14 @@ void App::startAP() {
     });
     server_.on("/check", HTTP_POST, [this]() { handleWebCheck(); });
     server_.on("/status", HTTP_GET, [this]() {
+        server_.sendHeader("Cache-Control", "no-store");
         String json;
         if (webCheck_ == 1) {
             json = "{\"state\":\"ok\"}";
         } else if (webCheck_ == 2) {
             json = String("{\"state\":\"fail\",\"error\":\"") + webCheckErr_ + "\"}";
+        } else if (webCheck_ == 3) {
+            json = "{\"state\":\"pending\"}";
         } else {
             json = "{\"state\":\"idle\"}";
         }
@@ -332,6 +340,7 @@ void App::startAP() {
     webSaved_ = false;
     webCheck_ = 0;
     webCheckErr_ = "";
+    webPhase_ = 0;
 }
 
 void App::stopAP() {
@@ -353,27 +362,54 @@ void App::handleWebCheck() {
     key.trim();
     if (!isValidModel(model)) model = defaultModel();
 
-    auto fail = [this](const String& msg) {
-        webCheck_ = 2;
-        webCheckErr_ = msg;
-        server_.send(200, "application/json", String("{\"ok\":false,\"error\":\"") + msg + "\"}");
-    };
-
     if (ssid.length() == 0 || key.length() == 0) {
-        fail("Enter the Wi-Fi network name and the FreeAI API key.");
+        webCheck_ = 2;
+        webCheckErr_ = "Enter the Wi-Fi network name and the FreeAI API key.";
+        server_.send(200, "application/json", "{\"ok\":false,\"error\":\"Enter the Wi-Fi network name and the FreeAI API key.\"}");
         return;
     }
 
-    // 1. Join the Wi-Fi network. The setup AP stays on.
-    if (!(WiFi.status() == WL_CONNECTED && WiFi.SSID() == ssid)) {
-        WiFi.disconnect(false, false);
-        delay(100);
-        WiFi.begin(ssid.c_str(), pass.c_str());
-        uint32_t t0 = millis();
-        while (WiFi.status() != WL_CONNECTED && (uint32_t)(millis() - t0) < 15000) {
-            delay(50);
+    // Do the slow work (join Wi-Fi, check the API key) in the main loop so this
+    // request answers at once. The page polls /status for the result.
+    webSsid_ = ssid;
+    webPass_ = pass;
+    webKey_ = key;
+    webModel_ = model;
+    webCheckErr_ = "";
+    webPhase_ = 0;
+    webCheck_ = 3;
+    dirty_ = true;
+    server_.send(200, "application/json", "{\"ok\":true,\"pending\":true}");
+}
+
+void App::updateWebCheck(uint32_t now) {
+    auto fail = [this](const String& msg) {
+        webCheck_ = 2;
+        webCheckErr_ = msg;
+        webPhase_ = 0;
+        dirty_ = true;
+        Serial.printf("[llm5] web fail: %s\n", msg.c_str());
+    };
+
+    if (webPhase_ == 0) {
+        Serial.printf("[llm5] web check ssid=%s\n", webSsid_.c_str());
+        webPhase_ = 1;
+        webStartMs_ = now ? now : 1;
+        if (!(WiFi.status() == WL_CONNECTED && WiFi.SSID() == webSsid_)) {
+            WiFi.disconnect(false, false);
+            delay(10);
+            WiFi.begin(webSsid_.c_str(), webPass_.c_str());
         }
-        if (WiFi.status() != WL_CONNECTED) {
+        return;
+    }
+
+    if (webPhase_ == 1) {
+        if (WiFi.status() == WL_CONNECTED) {
+            Serial.println("[llm5] web joined wifi");
+            webPhase_ = 2;
+            return;
+        }
+        if ((uint32_t)(now - webStartMs_) >= CONNECT_TIMEOUT_MS) {
             wl_status_t st = WiFi.status();
             WiFi.disconnect(false, false);
             if (st == WL_NO_SSID_AVAIL) {
@@ -383,36 +419,37 @@ void App::handleWebCheck() {
             } else {
                 fail("Could not join the Wi-Fi network. Use a 2.4 GHz network.");
             }
+        }
+        return;
+    }
+
+    if (webPhase_ == 2) {
+        webPhase_ = 0;
+        LlmConfig test = cfg_;
+        test.apiKey = webKey_;
+        String detail;
+        ApiCheck res = checkApiKey(test, detail);
+        Serial.printf("[llm5] web api res=%d detail=%s\n", (int)res, detail.c_str());
+        if (res == ApiCheck::BAD_KEY) {
+            fail("FreeAI rejected the API key. Check the key at FreeAi.com.");
             return;
         }
+        if (res == ApiCheck::UNREACHABLE) {
+            fail(String("Could not check the API key: ") + (detail.length() ? detail : String("no response")) +
+                 ".");
+            return;
+        }
+        cfg_.wifiSsid = webSsid_;
+        cfg_.wifiPass = webPass_;
+        cfg_.apiKey = webKey_;
+        cfg_.model = webModel_;
+        store_.saveConfig(cfg_);
+        webCheck_ = 1;
+        webCheckErr_ = "";
+        webSaved_ = true;
+        webSavedAt_ = millis();
+        Serial.println("[llm5] web saved ok");
     }
-
-    // 2. Check the API key against FreeAi.com.
-    LlmConfig test = cfg_;
-    test.apiKey = key;
-    String detail;
-    ApiCheck res = checkApiKey(test, detail);
-    if (res == ApiCheck::BAD_KEY) {
-        fail("FreeAI rejected the API key. Check the key at FreeAi.com.");
-        return;
-    }
-    if (res == ApiCheck::UNREACHABLE) {
-        fail(String("Could not check the API key: ") + (detail.length() ? detail : String("no response")) +
-             ".");
-        return;
-    }
-
-    // 3. All checks passed: save the settings.
-    cfg_.wifiSsid = ssid;
-    cfg_.wifiPass = pass;
-    cfg_.apiKey = key;
-    cfg_.model = model;
-    store_.saveConfig(cfg_);
-    webCheck_ = 1;
-    webCheckErr_ = "";
-    webSaved_ = true;
-    webSavedAt_ = millis();
-    server_.send(200, "application/json", "{\"ok\":true}");
 }
 
 void App::startConnect(Origin o) {
@@ -495,67 +532,71 @@ void App::openWifiList(Flow flow) {
     wifiScroll_ = 0;
     netSsid_.clear();
     netRssi_.clear();
-    startScan();
+    scanning_ = true;
+    scanPending_ = true;
     state_ = State::WIFI_LIST;
     dirty_ = true;
 }
 
+// Blocking scan. The radio is restarted first, then scanned a few times until
+// at least one network shows up. Right after leaving AP mode the ESP32 can
+// return 0 networks on the first tries.
 void App::startScan() {
+    if (apOn_) stopAP();
+    WiFi.mode(WIFI_OFF);
+    delay(100);
     WiFi.mode(WIFI_STA);
-    WiFi.scanDelete();
-    WiFi.scanNetworks(true, true);
-    scanning_ = true;
-    scanStartMs_ = millis();
-}
+    delay(100);
 
-void App::checkScan(uint32_t now) {
-    int n = WiFi.scanComplete();
-    if (n >= 0) {
-        struct Net {
-            String ssid;
-            int32_t rssi;
-        };
-        std::vector<Net> nets;
-        for (int i = 0; i < n; ++i) {
-            String s = WiFi.SSID(i);
-            if (s.length() == 0) continue;
-            int32_t r = WiFi.RSSI(i);
-            bool merged = false;
-            for (auto& e : nets) {
-                if (e.ssid == s) {
-                    if (r > e.rssi) e.rssi = r;
-                    merged = true;
-                    break;
-                }
-            }
-            if (!merged) nets.push_back({s, r});
-        }
-        for (size_t i = 0; i + 1 < nets.size(); ++i) {
-            size_t best = i;
-            for (size_t j = i + 1; j < nets.size(); ++j) {
-                if (nets[j].rssi > nets[best].rssi) best = j;
-            }
-            if (best != i) {
-                Net t = nets[i];
-                nets[i] = nets[best];
-                nets[best] = t;
-            }
-        }
-        netSsid_.clear();
-        netRssi_.clear();
-        for (auto& e : nets) {
-            netSsid_.push_back(e.ssid);
-            netRssi_.push_back(e.rssi);
-        }
+    int n = 0;
+    for (int attempt = 1; attempt <= 4; ++attempt) {
         WiFi.scanDelete();
-        scanning_ = false;
-        if (wifiSel_ > (int)netSsid_.size()) wifiSel_ = (int)netSsid_.size();
-        dirty_ = true;
-    } else if (n == WIFI_SCAN_FAILED || (uint32_t)(now - scanStartMs_) > 12000) {
-        WiFi.scanDelete();
-        WiFi.scanNetworks(true, true);
-        scanStartMs_ = now;
+        n = WiFi.scanNetworks(false, true);
+        Serial.printf("[llm5] scan %d result %d\n", attempt, n);
+        if (n > 0) break;
+        delay(400);
     }
+
+    struct Net {
+        String ssid;
+        int32_t rssi;
+    };
+    std::vector<Net> nets;
+    for (int i = 0; i < n; ++i) {
+        String s = WiFi.SSID(i);
+        if (s.length() == 0) continue;
+        int32_t r = WiFi.RSSI(i);
+        bool merged = false;
+        for (auto& e : nets) {
+            if (e.ssid == s) {
+                if (r > e.rssi) e.rssi = r;
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) nets.push_back({s, r});
+    }
+    for (size_t i = 0; i + 1 < nets.size(); ++i) {
+        size_t best = i;
+        for (size_t j = i + 1; j < nets.size(); ++j) {
+            if (nets[j].rssi > nets[best].rssi) best = j;
+        }
+        if (best != i) {
+            Net t = nets[i];
+            nets[i] = nets[best];
+            nets[best] = t;
+        }
+    }
+    netSsid_.clear();
+    netRssi_.clear();
+    for (auto& e : nets) {
+        netSsid_.push_back(e.ssid);
+        netRssi_.push_back(e.rssi);
+    }
+    WiFi.scanDelete();
+    scanning_ = false;
+    if (wifiSel_ > (int)netSsid_.size()) wifiSel_ = (int)netSsid_.size();
+    dirty_ = true;
 }
 
 void App::reloadChats() {
@@ -858,6 +899,7 @@ void App::handleKey(const KeyEvent& ev, uint32_t now) {
                 }
             } else if (ev.back) {
                 scanning_ = false;
+                scanPending_ = false;
                 WiFi.scanDelete();
                 if (flow_ == Flow::SETTINGS) {
                     state_ = State::SETTINGS;
@@ -897,14 +939,13 @@ void App::handleKey(const KeyEvent& ev, uint32_t now) {
                     startConnect(Origin::SETTINGS);
                 }
             } else if (ev.back) {
-                // Back to the network list: start a fresh scan (the old list may be stale or empty).
+                // Back to the network list with the results we already have.
                 field_ = "";
-                netSsid_.clear();
-                netRssi_.clear();
-                wifiSel_ = 0;
-                wifiScroll_ = 0;
-                startScan();
                 state_ = State::WIFI_LIST;
+                if (netSsid_.empty()) {
+                    scanning_ = true;
+                    scanPending_ = true;
+                }
             }
             break;
 
@@ -924,7 +965,10 @@ void App::handleKey(const KeyEvent& ev, uint32_t now) {
                 field_ = "";
                 if (flow_ == Flow::SETUP) {
                     state_ = State::WIFI_LIST;
-                    startScan();
+                    if (netSsid_.empty()) {
+                        scanning_ = true;
+                        scanPending_ = true;
+                    }
                 } else {
                     state_ = State::SETTINGS;
                 }
@@ -1356,11 +1400,28 @@ void App::renderApHelp() {
     drawWifiIcon(disp_, 182, 63, C_MUTED, (int)((millis() % 1200) / 300), C_ORANGE);
     disp_.drawText(193, 51, "open", font_body, C_MUTED);
 
-    disp_.drawText(10, 80, "Open this address for easy setup:", font_body, C_MUTED);
-    disp_.fillRoundRect(8, 98, 224, 25, 8, C_PANEL);
-    String url = "http://192.168.4.1";
-    int uw = disp_.textWidth(url.c_str(), font_title);
-    disp_.drawText((SCREEN_W - uw) / 2, 101, url.c_str(), font_title, C_GREEN);
+    if (webCheck_ == 3) {
+        // The web form is being checked: join Wi-Fi, then test the API key
+        disp_.drawText(10, 80, "Checking network and API key:", font_body, C_MUTED);
+        disp_.fillRoundRect(8, 98, 224, 25, 8, C_PANEL);
+        int dots = (int)((millis() / 300) % 4);
+        String s = "checking";
+        for (int i = 0; i < dots; ++i) s += ".";
+        int sw = disp_.textWidth(s.c_str(), font_title);
+        disp_.drawText((SCREEN_W - sw) / 2, 101, s.c_str(), font_title, C_ORANGE);
+    } else if (webCheck_ == 2) {
+        disp_.drawText(10, 80, "Web setup failed, check the page.", font_body, C_MUTED);
+        disp_.fillRoundRect(8, 98, 224, 25, 8, C_PANEL);
+        const char* msg = "not connected";
+        int ew = disp_.textWidth(msg, font_title);
+        disp_.drawText((SCREEN_W - ew) / 2, 101, msg, font_title, C_RED);
+    } else {
+        disp_.drawText(10, 80, "Open this address for easy setup:", font_body, C_MUTED);
+        disp_.fillRoundRect(8, 98, 224, 25, 8, C_PANEL);
+        String url = "http://192.168.4.1";
+        int uw = disp_.textWidth(url.c_str(), font_title);
+        disp_.drawText((SCREEN_W - uw) / 2, 101, url.c_str(), font_title, C_GREEN);
+    }
 }
 
 void App::renderApSkip() {
@@ -1378,7 +1439,7 @@ void App::renderWifiList(uint32_t now) {
     if (inSetup) {
         drawSetupHeader(1, "Choose your network");
     } else {
-        drawPlainHeader("Wi-Fi network");
+        drawStatusBar(" Wi-Fi");
     }
 
     if (scanning_ && netSsid_.empty()) {
@@ -1391,7 +1452,7 @@ void App::renderWifiList(uint32_t now) {
 
     int total = (int)netSsid_.size() + 1;
     if (total > 1 + 64) total = 1 + 64;
-    int top = inSetup ? 28 : 41;
+    int top = inSetup ? 28 : 22;
     int pitch = 16;
     for (int r = 0; r < WIFI_ROWS; ++r) {
         int idx = wifiScroll_ + r;
@@ -1414,11 +1475,9 @@ void App::renderWifiList(uint32_t now) {
     }
 
     if (scanning_) {
-        disp_.drawTextRight(232, inSetup ? 116 : 119, "scanning...",
-                            inSetup ? font_body : font_small, C_MUTED);
+        disp_.drawTextRight(232, inSetup ? 116 : 119, "scanning...", font_body, C_MUTED);
     } else {
-        textCenter(inSetup ? 116 : 120, "↑↓ select · enter open · del: back",
-                   inSetup ? font_body : font_small, C_MUTED);
+        textCenter(inSetup ? 116 : 119, "↑↓ select · enter open · del: back", font_body, C_MUTED);
     }
 }
 
@@ -1428,17 +1487,12 @@ void App::renderWifiSsid() {
     if (inSetup) {
         drawSetupHeader(1, "Enter network name");
     } else {
-        drawPlainHeader("Wi-Fi network");
+        drawStatusBar(" Wi-Fi");
     }
-    int yBox = inSetup ? 52 : 60;
-    int boxH = inSetup ? 36 : 32;
-    int textY = inSetup ? 64 : 69;
-    if (inSetup) {
-        disp_.drawText(10, 32, "Wi-Fi network name (SSID)", font_body, C_MUTED);
-    } else {
-        disp_.drawText(10, 44, "Wi-Fi network name (SSID)", font_small, C_MUTED);
-    }
-    disp_.fillRoundRect(8, yBox, 224, boxH, inSetup ? 9 : 8, C_PANEL);
+    int yBox = inSetup ? 52 : 50;
+    int textY = inSetup ? 64 : 62;
+    disp_.drawText(10, inSetup ? 32 : 28, "Wi-Fi network name (SSID)", font_body, C_MUTED);
+    disp_.fillRoundRect(8, yBox, 224, 36, 9, C_PANEL);
     if (field_.length() == 0) {
         disp_.drawText(16, textY, "type the network name", font_body, C_MUTED);
     } else {
@@ -1447,11 +1501,7 @@ void App::renderWifiSsid() {
     int cx = 16 + disp_.textWidth(field_.c_str(), font_body);
     if (cx > 222) cx = 222;
     disp_.fillRect(cx + 1, textY - 1, 2, 13, C_GREEN);
-    if (inSetup) {
-        textCenter(116, "enter: next · del: back", font_body, C_MUTED);
-    } else {
-        textCenter(112, "enter: next · del: back", font_small, C_MUTED);
-    }
+    textCenter(116, "enter: next · del: back", font_body, C_MUTED);
 }
 
 void App::renderWifiPass() {
@@ -1460,17 +1510,12 @@ void App::renderWifiPass() {
     if (inSetup) {
         drawSetupHeader(1, "Enter Wi-Fi password");
     } else {
-        drawPlainHeader("Wi-Fi network");
+        drawStatusBar(" Wi-Fi");
     }
-    int yBox = inSetup ? 52 : 62;
-    int boxH = inSetup ? 36 : 32;
-    int textY = inSetup ? 64 : 71;
-    if (inSetup) {
-        disp_.drawTextEllipsis(10, 32, 222, pendingSsid_.c_str(), font_body, C_MUTED);
-    } else {
-        disp_.drawTextEllipsis(10, 43, 222, pendingSsid_.c_str(), font_small, C_MUTED);
-    }
-    disp_.fillRoundRect(8, yBox, 224, boxH, inSetup ? 9 : 8, C_PANEL);
+    int yBox = inSetup ? 52 : 50;
+    int textY = inSetup ? 64 : 62;
+    disp_.drawTextEllipsis(10, inSetup ? 32 : 28, 222, pendingSsid_.c_str(), font_body, C_MUTED);
+    disp_.fillRoundRect(8, yBox, 224, 36, 9, C_PANEL);
 
     if (field_.length() == 0) {
         disp_.drawText(16, textY, "password (optional)", font_body, C_MUTED);
@@ -1480,11 +1525,7 @@ void App::renderWifiPass() {
     int cx = 16 + disp_.textWidth(field_.c_str(), font_body);
     if (cx > 222) cx = 222;
     disp_.fillRect(cx + 1, textY - 1, 2, 13, C_GREEN);
-    if (inSetup) {
-        textCenter(116, "enter: connect · del: back", font_body, C_MUTED);
-    } else {
-        textCenter(112, "enter: connect · del: back", font_small, C_MUTED);
-    }
+    textCenter(116, "enter: connect · del: back", font_body, C_MUTED);
 }
 
 void App::renderApiKey() {
@@ -1493,17 +1534,12 @@ void App::renderApiKey() {
     if (inSetup) {
         drawSetupHeader(2, "Enter FreeAi Api key");
     } else {
-        drawPlainHeader("API key");
+        drawStatusBar(" API key");
     }
-    int yBox = inSetup ? 52 : 60;
-    int boxH = inSetup ? 36 : 32;
-    int textY = inSetup ? 64 : 69;
-    if (inSetup) {
-        disp_.drawText(10, 32, "FreeAi.com Api Key", font_body, C_MUTED);
-    } else {
-        disp_.drawText(10, 44, "FreeAI API key", font_small, C_MUTED);
-    }
-    disp_.fillRoundRect(8, yBox, 224, boxH, inSetup ? 9 : 8, C_PANEL);
+    int yBox = inSetup ? 52 : 50;
+    int textY = inSetup ? 64 : 62;
+    disp_.drawText(10, inSetup ? 32 : 28, "FreeAi.com Api Key", font_body, C_MUTED);
+    disp_.fillRoundRect(8, yBox, 224, 36, 9, C_PANEL);
 
     if (field_.length() == 0) {
         disp_.drawText(16, textY, "fai_...", font_body, C_MUTED);
@@ -1514,11 +1550,7 @@ void App::renderApiKey() {
     if (cx > 222) cx = 222;
     disp_.fillRect(cx + 1, textY - 1, 2, 13, C_GREEN);
 
-    if (inSetup) {
-        textCenter(116, "enter: check · del: back", font_body, C_MUTED);
-    } else {
-        textCenter(112, "enter: check · del: back", font_small, C_MUTED);
-    }
+    textCenter(116, "enter: check · del: back", font_body, C_MUTED);
 }
 
 void App::renderModelSelect() {
@@ -1526,28 +1558,29 @@ void App::renderModelSelect() {
     bool inSetup = flow_ == Flow::SETUP;
     if (inSetup) {
         drawSetupHeader(3, "Choose your model");
-    } else {
-        drawPlainHeader("model");
-    }
-    for (int i = 0; i < MODEL_COUNT; ++i) {
-        bool sel = i == modelSel_;
-        if (inSetup) {
+        for (int i = 0; i < MODEL_COUNT; ++i) {
+            bool sel = i == modelSel_;
             int y = 26 + i * 30;
             disp_.fillRoundRect(8, y, 224, 28, 8, sel ? C_BUBBLE : C_PANEL);
             if (sel) disp_.fillRect(10, y + 6, 3, 16, C_ORANGE);
             disp_.drawText(20, y + 1, MODELS[i].name, font_bold, sel ? C_ORANGE : C_TEXT);
             disp_.drawTextEllipsis(20, y + 13, 204, MODELS[i].desc, font_body, C_MUTED);
-        } else {
-            int y = 40 + i * 27;
-            if (sel) {
-                disp_.fillRoundRect(6, y, 228, 25, 7, C_PANEL);
-                disp_.fillRect(8, y + 5, 3, 15, C_ORANGE);
-            }
-            disp_.drawText(16, y + 1, MODELS[i].name, font_bold, sel ? C_ORANGE : C_TEXT);
-            disp_.drawTextEllipsis(16, y + 13, 206, MODELS[i].desc, font_small, C_MUTED);
         }
+        textCenter(119, "↑↓ select · enter: save · del: back", font_body, C_MUTED);
+        return;
     }
-    textCenter(119, "↑↓ select · enter: save · del: back", font_body, C_MUTED);
+
+    // Settings page: same cards as setup, under the status bar
+    drawStatusBar(" Model");
+    for (int i = 0; i < MODEL_COUNT; ++i) {
+        bool sel = i == modelSel_;
+        int y = 21 + i * 33;
+        disp_.fillRoundRect(8, y, 224, 31, 8, sel ? C_BUBBLE : C_PANEL);
+        if (sel) disp_.fillRect(10, y + 7, 3, 17, C_ORANGE);
+        disp_.drawText(20, y + 2, MODELS[i].name, font_title, sel ? C_ORANGE : C_TEXT);
+        disp_.drawTextEllipsis(20, y + 16, 204, MODELS[i].desc, font_body, C_MUTED);
+    }
+    textCenter(120, "↑↓ select · enter: save · del: back", font_body, C_MUTED);
 }
 
 void App::renderConnecting(uint32_t now) {
@@ -1648,7 +1681,6 @@ void App::renderHome(uint32_t now) {
 void App::renderChat(uint32_t now) {
     disp_.clear(C_BG);
     (void)now;
-    drawStatusBar();
 
     // Layout + total height
     int total = 0;
@@ -1864,8 +1896,8 @@ void App::renderCredits() {
     disp_.drawText(x + wa, y, b, font_title, C_RED);
     disp_.drawText(x + wa + wb, y, c, font_title, C_TEXT);
 
-    textCenter(58, "deadredpixelstudio.com", font_body, C_TEXT);
-    textCenter(76, "github.com/thedeadlypixel/LLM5", font_body, C_MUTED);
+    textCenter(58, "deadredpixelstudio.com", font_label, C_TEXT);
+    textCenter(76, "github.com/thedeadlypixel/LLM5", font_label, C_MUTED);
 
     // Footer chip: del to go back
     const char* back = "del: back";
